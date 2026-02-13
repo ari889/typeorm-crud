@@ -1,22 +1,28 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { User } from './user.entity';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 
 @Injectable()
 export class UsersService {
-  constructor(@InjectRepository(User) private userRepo: Repository<User>) {}
+  constructor(
+    @InjectRepository(User) private userRepo: Repository<User>,
+    private dataSource: DataSource,
+  ) {}
 
   /**
    * Create a new user
+   * Transaction is used to create a new user
    * @param dto
    * @returns User
    */
   async create(dto: CreateUserDto) {
-    const user = this.userRepo.create(dto);
-    return this.userRepo.save(user);
+    return this.dataSource.transaction(async (manager) => {
+      const user = manager.create(User, dto);
+      return manager.save(user);
+    });
   }
 
   /**
@@ -47,9 +53,26 @@ export class UsersService {
    * @returns User
    */
   async update(id: number, dto: UpdateUserDto) {
-    await this.userRepo.update(id, dto);
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
 
-    return this.findOne(id);
+    try {
+      const user = await queryRunner.manager.findOneBy(User, { id });
+
+      if (!user) throw new NotFoundException('User not found');
+
+      queryRunner.manager.merge(User, user, dto);
+      await queryRunner.manager.save(user);
+
+      await queryRunner.commitTransaction();
+      return user;
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
   }
 
   /**
